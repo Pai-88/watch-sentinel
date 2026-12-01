@@ -1,66 +1,50 @@
 # Sentinel
 
-Personalised illness early-warning from Apple Watch data. Learns your own
-physiological baseline and flags mornings when several signals drift together
-in the direction that illness moves them.
+Personalised illness early warning from Apple Watch data, using a per-user physiological baseline.
 
-An iOS app pulls daily metrics out of HealthKit; a Python pipeline builds the
-baseline, scores each day, and evaluates detections against known illness dates.
+![Synthetic timeline with two detected illness episodes](pipeline/sentinel_timeline.png)
+
+## At a glance
+
+- **Status: validated on synthetic data only.** No real-world validation yet.
+- Python pipeline: working, 16 tests passing.
+- iOS app (SwiftUI + HealthKit): builds; not yet run on a device.
+- Four signals: resting heart rate, HRV (SDNN), respiratory rate, wrist temperature.
+- Synthetic result: two of two simulated illnesses detected two days before onset, no false alarms on healthy days.
+
+## How it works
+
+- The iOS app exports daily HealthKit metrics as JSON; the pipeline scores each day.
+- Each metric is compared with the user's own trailing 28-day median, not a population norm.
+- The baseline window is shifted by one day, so day *t* is scored only against earlier days.
+- Median and MAD replace mean and standard deviation, so past illnesses do not become the new normal.
+- A day is scored only when at least three of four metrics deviate in the illness direction; a lone outlier scores zero.
 
 ```
-                                                                
-  Apple Watch ──▶ HealthKit ──▶ Sentinel.app ──▶ JSON export     
-                                                    │            
-                                                    ▼            
-              alerts ◀── risk score ◀── robust z ◀── daily metrics
+Apple Watch ──▶ HealthKit ──▶ Sentinel.app ──▶ JSON export
+                                                   │
+                                                   ▼
+             alerts ◀── risk score ◀── robust z ◀── daily metrics
 ```
 
-## Status
-
-The detector is **validated on synthetic data only**. See [Limitations](#limitations).
-
-| | |
-|---|---|
-| Pipeline | working, 14 tests passing |
-| iOS app | compiles and links; not yet run on a device |
-| Real-world validation | **none yet** |
-
-## The signals
-
-Four metrics, each with a known direction of travel during the illness prodrome:
+<details>
+<summary>Signals and expected direction</summary>
 
 | Metric | Moves | Why |
 |---|---|---|
 | Resting heart rate | up | sympathetic drive, raised metabolic demand |
 | HRV (SDNN) | down | parasympathetic withdrawal under immune stress |
-| Respiratory rate | up | measured during sleep, so movement doesn't confound it |
-| Wrist temperature | up | Apple's own sleeping-wrist-temperature deviation |
+| Respiratory rate | up | measured during sleep, so movement does not confound it |
+| Wrist temperature | up | Apple's sleeping wrist temperature deviation |
 
-## How it works
+The agreement gate scales to the metrics present in an export: three of four, two of three, or both of two. Wrist temperature and respiratory rate need sleep tracking, and wrist temperature needs Series 8 or later.
 
-**1. A personal baseline, not a population one.** A resting heart rate of 52
-means nothing in isolation. Each metric is compared against *your* trailing
-28-day median.
+</details>
 
-**2. The baseline never sees the future.** The rolling window is shifted by one
-day, so day *t* is scored only against days that had already happened. This is
-the whole reason the reported lead times mean anything: a centred window would
-let tomorrow's data inform today's alert and inflate every result. Two tests
-pin this down, and they fail if the shift is removed.
+<details>
+<summary>Synthetic results and what they show</summary>
 
-**3. Median and MAD, not mean and standard deviation.** Illness days are exactly
-the outliers that would corrupt a mean-based baseline, so a naive detector
-gradually learns your illnesses as normal and goes quiet. Robust statistics
-prevent that; `test_baseline_survives_a_previous_illness` guards it.
-
-**4. Three of four metrics must agree.** Any single signal moves for dull
-reasons: a warm room, a late night, alcohol, a hard session. What is hard to
-fake is four signals drifting the same way at once. A lone elevated metric
-scores exactly zero.
-
-## Results (synthetic)
-
-120 simulated days containing two illness episodes:
+120 simulated days with two illness episodes:
 
 ```
 illness at day 45: DETECTED, lead time +2 days
@@ -68,48 +52,41 @@ illness at day 95: DETECTED, lead time +2 days
 false alarms on healthy days: 0
 ```
 
-![timeline](pipeline/sentinel_timeline.png)
+The simulator injects drift two days before onset, so a two-day lead confirms the pipeline is wired correctly and cannot see ahead. It is not a performance claim. Published wearable studies report roughly one to three days of lead with more false alarms. Two tests fail if the one-day baseline shift is removed, and `test_baseline_survives_a_previous_illness` guards the robust baseline.
 
-**That +2 days is not a performance claim.** The simulator injects the drift two
-days before onset, so detecting it two days early only shows the pipeline is
-wired correctly and cannot see ahead. Published wearable studies report roughly
-one to three days of lead with materially more false alarms.
+</details>
 
-## Run it
+## Repository layout
+
+```
+pipeline/   detector, tuner, plotting, synthetic data generator
+tests/      16 tests, including two that check the detector cannot see ahead
+ios/        SwiftUI + HealthKit exporter and its Xcode project
+```
+
+## Getting started
+
+Requires `numpy`, `pandas`, `matplotlib` and `pytest`.
 
 ```bash
 python3 pipeline/make_synthetic.py   # generate the dataset
 python3 pipeline/sentinel.py         # detect and evaluate
 python3 pipeline/tune.py             # sweep the gate and threshold
 python3 pipeline/plot.py             # write the timeline figure
-python3 -m pytest tests -q           # 14 tests
+python3 -m pytest tests -q           # run the tests
 ```
 
-Requires `numpy`, `pandas`, `matplotlib`, `pytest`.
-
-## Using your own data
-
-Build the iOS app (see [ios/README.md](ios/README.md)), export from your iPhone,
-drop the JSON in `pipeline/data/`, and point `load()` at it. Then **re-run
-`tune.py`**. The shipped constants were fitted to two synthetic events and
-should not be trusted on real data.
+To use your own data, build the app ([ios/README.md](ios/README.md)), export from your iPhone, place the JSON in `pipeline/data/` and point `load()` at it. Re-run `tune.py` first: the shipped constants were fitted to two synthetic events.
 
 ## Limitations
 
-- **Never tested on a human.** Every number here comes from simulated data.
-- **Tuned on two events**, which is far too few for the thresholds to mean much.
-- **Single subject by design.** Even fully deployed this is n=1 with
-  self-reported onset dates and no control.
-- **Detects deviation, not diagnosis.** It cannot distinguish infection from
-  overtraining, a hangover, or a hot bedroom. Anything that stresses the body
-  looks similar through four numbers.
-- **Needs ~4 weeks of history** before it will score anything at all.
-- **Not a medical device.**
+- Not yet tested on a person; every number comes from simulated data.
+- Thresholds tuned on two events.
+- Single subject by design (n = 1, self-reported onset dates, no control).
+- Detects deviation, not diagnosis: infection, overtraining, a hangover or a hot bedroom look similar.
+- Needs about four weeks of history before scoring.
+- Not a medical device.
 
-## Layout
+## Licence
 
-```
-pipeline/   detector, tuner, plotting, synthetic data generator
-tests/      14 tests, including two that prove the detector cannot see ahead
-ios/        SwiftUI + HealthKit exporter and its Xcode project
-```
+No licence file is included yet.
